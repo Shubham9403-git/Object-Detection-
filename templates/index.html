@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Detection Project</title>
+    <link
+      rel="stylesheet"
+      href="{{ url_for('static', filename='style.css') }}"
+    />
+  </head>
+  <body>
+    <div class="container">
+      <div class="mode-switch">
+        <button onclick="toggleInput('webcam')" id="btn-webcam">
+          Use Webcam
+        </button>
+        <button onclick="toggleInput('upload')" id="btn-upload">
+          Upload An Image
+        </button>
+      </div>
+      <hr />
+
+      <div id="controls">
+        <button onclick="setMode('species')" id="btn-species">Species</button>
+        <button onclick="setMode('hand')" id="btn-hand">Hands</button>
+        <button onclick="setMode('age_gender')" id="btn-age_gender">
+          Age & Gender
+        </button>
+        <button onclick="setMode('emotion')" id="btn-emotion">Emotion</button>
+      </div>
+
+      <input
+        type="file"
+        id="fileInput"
+        accept="image/*"
+        style="display: none"
+      />
+
+      <div id="video-container">
+        <video id="video" autoplay playsinline width="640" height="480"></video>
+        <canvas id="overlay" width="640" height="480"></canvas>
+        <img id="uploaded" width="640" height="480" style="display: none" />
+      </div>
+
+      <div id="info"></div>
+    </div>
+
+    <script>
+      const video = document.getElementById("video");
+      const overlay = document.getElementById("overlay");
+      const octx = overlay.getContext("2d");
+      const info = document.getElementById("info");
+      const uploaded = document.getElementById("uploaded");
+      const fileInput = document.getElementById("fileInput");
+
+      let mode = "species";
+      let inputMode = "webcam";
+      let lastAgeGenderTime = 0;
+
+      function setMode(m) {
+        mode = m;
+        document
+          .querySelectorAll("#controls button")
+          .forEach((b) => b.classList.remove("active"));
+        document.getElementById("btn-" + m).classList.add("active");
+        info.innerText = "";
+        if (inputMode === "upload" && uploaded.src) processImage(uploaded);
+      }
+
+      function toggleInput(type) {
+        inputMode = type;
+
+        document.getElementById("btn-webcam").classList.remove("active-input");
+        document.getElementById("btn-upload").classList.remove("active-input");
+
+        if (type === "webcam") {
+          uploaded.style.display = "none";
+          fileInput.style.display = "none";
+          video.style.display = "block";
+          startWebcam();
+          document.getElementById("btn-webcam").classList.add("active-input");
+        } else {
+          video.style.display = "none";
+          uploaded.style.display = "block";
+          fileInput.style.display = "block";
+          stopWebcam();
+          document.getElementById("btn-upload").classList.add("active-input");
+        }
+        octx.clearRect(0, 0, overlay.width, overlay.height);
+      }
+
+      function stopWebcam() {
+        if (video.srcObject) {
+          video.srcObject.getTracks().forEach((track) => track.stop());
+          video.srcObject = null;
+        }
+      }
+
+      function startWebcam() {
+        navigator.mediaDevices
+          .getUserMedia({ video: true })
+          .then((stream) => {
+            video.srcObject = stream;
+            requestAnimationFrame(sendFrame);
+          })
+          .catch((err) => {
+            console.error("Webcam access denied:", err);
+          });
+      }
+
+      function sendFrame() {
+        if (inputMode !== "webcam") return;
+        const canvas = document.createElement("canvas");
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL("image/jpeg");
+        runDetection(dataUrl, () => requestAnimationFrame(sendFrame));
+      }
+
+      function processImage(imgEl) {
+        const canvas = document.createElement("canvas");
+        canvas.width = imgEl.width;
+        canvas.height = imgEl.height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(imgEl, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL("image/jpeg");
+        runDetection(dataUrl);
+      }
+
+      fileInput.addEventListener("change", (e) => {
+        const file = e.target.files[0];
+        if (file) {
+          const reader = new FileReader();
+          reader.onload = (ev) => {
+            uploaded.src = ev.target.result;
+            uploaded.onload = () => processImage(uploaded);
+          };
+          reader.readAsDataURL(file);
+        }
+      });
+
+      function runDetection(dataUrl, cb) {
+        let endpoint = "";
+        if (mode === "species") endpoint = "/species";
+        else if (mode === "hand") endpoint = "/hand";
+        else if (mode === "age_gender") endpoint = "/age_gender";
+        else if (mode === "emotion") endpoint = "/emotion";
+
+        if (mode === "age_gender") {
+          const now = Date.now();
+          if (now - lastAgeGenderTime < 5000 && inputMode === "webcam") {
+            if (cb) cb();
+            return;
+          }
+          lastAgeGenderTime = now;
+        }
+
+        fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image: dataUrl }),
+        })
+          .then((r) => r.json())
+          .then((res) => drawResults(res))
+          .catch((err) => console.error(err))
+          .finally(() => {
+            if (cb) cb();
+          });
+      }
+
+      function drawResults(r) {
+        octx.clearRect(0, 0, overlay.width, overlay.height);
+
+        if (mode === "species" && Array.isArray(r.boxes)) {
+          octx.lineWidth = 2;
+          octx.strokeStyle = "red";
+          octx.font = "20px Arial";
+          octx.fillStyle = "lime";
+          r.boxes.forEach((b) => {
+            octx.strokeRect(b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1);
+            octx.fillText(b.label || "?", b.x1 + 4, b.y1 - 6);
+          });
+        }
+
+        if (mode === "hand") {
+          if (Array.isArray(r.boxes)) {
+            octx.strokeStyle = "lime";
+            octx.lineWidth = 2;
+            octx.font = "14px Arial";
+            r.boxes.forEach((b) => {
+              octx.strokeRect(b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1);
+              octx.fillStyle = "white";
+              octx.fillText(b.label, b.x1 + 4, b.y1 - 6);
+            });
+            info.innerText = r.boxes.map((b) => b.label).join(" | ");
+          }
+          if (Array.isArray(r.hands)) {
+            octx.fillStyle = "cyan";
+            r.hands.forEach((coords) => {
+              coords.forEach((p) => {
+                const x = p.x * overlay.width;
+                const y = p.y * overlay.height;
+                octx.beginPath();
+                octx.arc(x, y, 3, 0, 2 * Math.PI);
+                octx.fill();
+              });
+              const connections = [
+                [0, 1],
+                [1, 2],
+                [2, 3],
+                [3, 4],
+                [0, 5],
+                [5, 6],
+                [6, 7],
+                [7, 8],
+                [5, 9],
+                [9, 10],
+                [10, 11],
+                [11, 12],
+                [9, 13],
+                [13, 14],
+                [14, 15],
+                [15, 16],
+                [13, 17],
+                [17, 18],
+                [18, 19],
+                [19, 20],
+                [0, 17],
+              ];
+              octx.strokeStyle = "cyan";
+              octx.lineWidth = 2;
+              connections.forEach(([i, j]) => {
+                const x1 = coords[i].x * overlay.width;
+                const y1 = coords[i].y * overlay.height;
+                const x2 = coords[j].x * overlay.width;
+                const y2 = coords[j].y * overlay.height;
+                octx.beginPath();
+                octx.moveTo(x1, y1);
+                octx.lineTo(x2, y2);
+                octx.stroke();
+              });
+            });
+          }
+        }
+
+        if (mode === "age_gender" && Array.isArray(r.boxes)) {
+          octx.lineWidth = 2;
+          octx.strokeStyle = "yellow";
+          octx.font = "16px Arial";
+          octx.fillStyle = "yellow";
+          r.boxes.forEach((b) => {
+            octx.strokeRect(b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1);
+            octx.fillText(b.label, b.x1 + 4, b.y1 - 6);
+          });
+          info.innerText = r.boxes.map((b) => b.label).join(", ");
+        }
+
+        if (mode === "emotion" && Array.isArray(r.boxes)) {
+          octx.lineWidth = 2;
+          octx.strokeStyle = "orange";
+          octx.font = "16px Arial";
+          octx.fillStyle = "orange";
+          r.boxes.forEach((b) => {
+            octx.strokeRect(b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1);
+            octx.fillText(b.label, b.x1 + 4, b.y1 - 6);
+          });
+          info.innerText = r.boxes.map((b) => b.label).join(", ");
+        }
+      }
+
+      window.onload = () => {
+        toggleInput("webcam");
+        setMode("species");
+      };
+    </script>
+  </body>
+</html>
